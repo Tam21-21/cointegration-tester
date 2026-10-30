@@ -1,0 +1,10 @@
+# The versions this project was tested with (Python 3.12 to 3.14, scipy 1.18 needs 3.12 or newer).
+# Install with:  python -m pip install -r requirements.txt
+pandas==2.3.3
+numpy==2.4.5
+scipy==1.18.1
+statsmodels==0.14.6
+matplotlib==3.10.9
+
+# Only needed to run the tests.
+pytest==9.1.1

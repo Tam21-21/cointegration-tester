@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test and editor leftovers
+.pytest_cache/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Secrets, never committed
+.env
+.env.*
+
+# Reports made by src/run.py. The example report in examples/ is kept.
+results/
+
+# Your own price files. Put them in data/ to keep them out of git.
+data/
