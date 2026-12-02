@@ -156,3 +156,11 @@ def test_the_help_lists_every_option(tmp_path):
     assert done.returncode == 0
     for option in ("--columns", "--start", "--end", "--criterion", "--min-rows", "--out", "--name"):
         assert option in done.stdout
+
+
+def test_every_script_can_print_its_help():
+    # Python 3.14 checks the help texts as soon as the options are declared, so this also guards every run.
+    for script in ("run.py", "rolling.py", "backtest.py"):
+        done = subprocess.run([sys.executable, str(RUN.parent / script), "--help"], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert "usage:" in done.stdout

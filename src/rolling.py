@@ -46,6 +46,9 @@ import run  # noqa: E402
 import unit_root  # noqa: E402
 from tables import LEVELS  # noqa: E402
 
+# The three levels as a help text shows them: argparse reads a lone % as the start of a format.
+LEVELS_HELP = ", ".join(LEVELS).replace("%", "%%")
+
 # The colour of a yes, of a window the study could not test, and of the rows before the first window.
 YES, SKIPPED, EMPTY = "#1b64be", "#9a9a9a", "#f2f2f2"
 
@@ -67,9 +70,11 @@ def check_window(n_rows, window, step, min_rows):
         raise RollingProblem(f"a window of {window} rows needs at least {window} shared rows, the data has {n_rows}.")
 
 
-# The row count at which each window ends: one every STEP rows, the last one on the last row.
+# The row count at which each window ends: the first as early as the data allows, then one every
+# STEP rows, and one more on the last row when the steps do not land on it, so the newest data is always studied.
 def window_ends(n_rows, window, step):
-    return list(range(n_rows, window - 1, -step))[::-1]
+    ends = list(range(window, n_rows + 1, step))
+    return ends if ends[-1] == n_rows else ends + [n_rows]
 
 
 # The levels asked for on the command line, checked against the three the tables hold.
@@ -307,7 +312,7 @@ def main():
     parser.add_argument("--step", type=int, default=1, help="rows between two windows (default 1: one window per row)")
     parser.add_argument(
         "--level", default="5%",
-        help=f"the level a yes is read at, or several to compare: {', '.join(LEVELS)} (default 5%%)",
+        help=f"the level a yes is read at, or several to compare: {LEVELS_HELP} (default 5%%)",
     )
     parser.add_argument("--jobs", type=int, default=1, help="processor cores to use (default 1)")
     args = parser.parse_args()

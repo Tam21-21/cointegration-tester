@@ -15,6 +15,13 @@ read once per window:
 The rule is run once per level asked for and once with no switch at all, so
 the columns of the output show side by side what the switch changes.
 
+With --freeze the windows are read the way pairs trading is usually tested:
+fit, freeze, trade, fit again. Each window's line, its spread and its test
+result are kept until the next window ends; z is measured against that frozen
+line on every date in between, and a trade still open when the next window
+ends is closed there. Make the windows with a step as long as a trading
+period, for example --window 1250 --step 250.
+
 How the money is counted, per unit of money put in the trade:
 
     weights  1/(1+|b|) in y and b/(1+|b|) in x, on opposite sides, with the
@@ -50,13 +57,13 @@ import pandas as pd  # noqa: E402
 import data  # noqa: E402
 import rolling  # noqa: E402
 import run  # noqa: E402
-from tables import LEVELS  # noqa: E402
 
 # The colour of a bought gap and of a sold gap on the chart.
 LONG, SHORT = "#1b64be", "#f47230"
 
 # Why a trade was closed.
 BACK, SWITCH_OFF, NO_Z, END = "z back at the exit", "switch off", "window not tested", "end of the data"
+PERIOD_END = "end of the period"
 
 
 class BacktestProblem(Exception):
@@ -93,12 +100,15 @@ def read_scan(path):
 
 # Walk the windows in order and decide what is held after each one.
 # z and allowed have one value per window; slope is the b of that window.
+# last marks the last row of each trading period (--freeze): whatever is open is closed there
+# and nothing is opened. Without it, no row is the last of anything.
 # Returns one row per window: the side (+1 bought gap, -1 sold gap, 0 nothing), the money in y
 # and in x per unit of money in the trade, and why a trade was closed on that window, if one was.
-def decide(z, allowed, slope, entry, exit_at, legs="both"):
+def decide(z, allowed, slope, entry, exit_at, legs="both", last=None):
     side, weight_y, weight_x = 0, 0.0, 0.0
+    last = [False] * len(z) if last is None else last
     out = []
-    for value, on, b in zip(z, allowed, slope):
+    for value, on, b, ends in zip(z, allowed, slope, last):
         closed = ""
         if side != 0:
             if np.isnan(value):
@@ -107,9 +117,11 @@ def decide(z, allowed, slope, entry, exit_at, legs="both"):
                 closed = SWITCH_OFF
             elif (side == 1 and value >= -exit_at) or (side == -1 and value <= exit_at):
                 closed = BACK
+            elif ends:
+                closed = PERIOD_END
             if closed:
                 side, weight_y, weight_x = 0, 0.0, 0.0
-        if side == 0 and on and not np.isnan(value) and abs(value) > entry:
+        if side == 0 and on and not ends and not np.isnan(value) and abs(value) > entry:
             # A high gap means y is dear against x: sell it. A low gap: buy it.
             side = -1 if value > 0 else 1
             if legs == "both":
@@ -194,6 +206,7 @@ def summary(daily, listed):
         "trades": len(listed),
         "trades_won": int(sum(result > 0 for result in results)),
         "closed_by_the_switch": int(sum(one["why_closed"] == SWITCH_OFF for one in listed)),
+        "closed_at_the_period_end": int(sum(one["why_closed"] == PERIOD_END for one in listed)),
         "average_rows_held": float(np.mean([one["rows_held"] for one in listed])) if listed else None,
         "share_of_rows_in_a_trade": float((daily["side"] != 0).mean()),
         "total_return": float(money.iloc[-1] - 1),
@@ -205,18 +218,65 @@ def summary(daily, listed):
     }
 
 
+# What the rule reads on each date when every window's line is frozen until the next window ends.
+# tested has the date and the two tested prices, y first. Returns one row per date after the first
+# window: the window whose line is in force, z against that line, and whether the period ends there.
+def frozen(tested, rows):
+    dates = tested["date"].to_numpy()
+    logs = np.log(tested[tested.columns[1:3]].to_numpy(dtype=float))
+    ends = rows["end"].to_numpy()
+    if len(rows) < 2 or len(rows) == len(tested) - int(np.searchsorted(dates, ends[0])):
+        raise BacktestProblem(
+            "--freeze needs windows several rows apart, so that each line has a period to be traded on. "
+            "Make them with a step, for example --window 1250 --step 250."
+        )
+    # The window in force on a date is the last one that ended before it.
+    window = np.searchsorted(ends, dates, side="left") - 1
+    after = window >= 0
+    window = window[after]
+    columns = {name: rows[name].to_numpy(dtype=float) if name in rows else np.full(len(rows), np.nan)
+               for name in ("constant", "slope", "gap_spread")}
+    gap = logs[after, 0] - columns["constant"][window] - columns["slope"][window] * logs[after, 1]
+    return pd.DataFrame({
+        "date": dates[after],
+        "window": window,
+        "z": gap / columns["gap_spread"][window],
+        "slope": columns["slope"][window],
+        # A period ends on the date its next window ends, or on the last date of the data.
+        "last": np.r_[window[1:] != window[:-1], True],
+    })
+
+
 # Run the rule once per level, and once with no switch, on the same windows and prices.
-def run_all(prices, rows, levels, entry, exit_at, cost, delay, legs="both"):
-    z = rows["z"].to_numpy(dtype=float) if "z" in rows else np.full(len(rows), np.nan)
-    slope = rows["slope"].to_numpy(dtype=float) if "slope" in rows else np.full(len(rows), np.nan)
+# With tested prices given, every window's line is frozen until the next window ends (--freeze);
+# without them, each window is read on its own last date.
+def run_all(prices, rows, levels, entry, exit_at, cost, delay, legs="both", tested=None):
+    if tested is None:
+        read = pd.DataFrame({
+            "date": rows["end"].to_numpy(),
+            "window": np.arange(len(rows)),
+            "z": rows["z"].to_numpy(dtype=float) if "z" in rows else np.full(len(rows), np.nan),
+            "slope": rows["slope"].to_numpy(dtype=float) if "slope" in rows else np.full(len(rows), np.nan),
+        })
+        last = None
+    else:
+        read = frozen(tested, rows)
+        last = read["last"].to_numpy()
     switches = [(f"switch at {level}", rolling.flags(rows, f"engle_granger_{level}").to_numpy()) for level in levels]
-    switches.append(("no switch", np.ones(len(rows), dtype=bool)))
+    # With no switch every window is traded, except those the study could not test: they have no line.
+    switches.append(("no switch", rolling.flags(rows, "tested").to_numpy()))
     out = []
-    for label, allowed in switches:
-        decisions = decide(z, allowed, slope, entry, exit_at, legs)
-        daily = account(prices, rows["end"], decisions, cost, delay)
-        listed = trades(daily, rows["end"], decisions, cost, delay)
-        out.append({"run": label, "daily": daily, "trades": listed, "summary": summary(daily, listed)})
+    for label, on in switches:
+        allowed = on[read["window"].to_numpy()]
+        decisions = decide(read["z"].to_numpy(), allowed, read["slope"].to_numpy(), entry, exit_at, legs, last)
+        daily = account(prices, read["date"], decisions, cost, delay)
+        listed = trades(daily, read["date"], decisions, cost, delay)
+        numbers = summary(daily, listed)
+        if tested is not None:
+            # A period is one window's line being traded; it counts as allowed when its test passed.
+            used = np.unique(read["window"].to_numpy())
+            numbers = {"periods": int(len(used)), "periods_allowed": int(on[used].sum()), **numbers}
+        out.append({"run": label, "daily": daily, "trades": listed, "summary": numbers, "read": read})
     return out
 
 
@@ -266,7 +326,7 @@ def save(runs, rows, settings, name, folder):
     rows_path, json_path, chart_path = folder / f"{name}.csv", folder / f"{name}.json", folder / f"{name}.png"
     dates = rolling.date_format(rows)
     table = pd.DataFrame({"date": runs[0]["daily"]["date"]})
-    table = table.merge(rows[["end", "z"]].rename(columns={"end": "date"}), on="date", how="left")
+    table = table.merge(runs[0]["read"][["date", "z"]], on="date", how="left")
     for one in runs:
         for column in ("side", "net", "money"):
             table[f"{column} ({one['run']})"] = one["daily"][column].to_numpy()
@@ -296,9 +356,12 @@ def save(runs, rows, settings, name, folder):
 # The summaries side by side as plain text, one column per run.
 def side_by_side(runs):
     lines = [
+        ("periods", "periods", "{:d}"),
+        ("periods allowed", "periods_allowed", "{:d}"),
         ("trades", "trades", "{:d}"),
         ("trades won", "trades_won", "{:d}"),
         ("closed by the switch", "closed_by_the_switch", "{:d}"),
+        ("closed at the period end", "closed_at_the_period_end", "{:d}"),
         ("average rows held", "average_rows_held", "{:.1f}"),
         ("share of rows in a trade", "share_of_rows_in_a_trade", "{:.1%}"),
         ("total return", "total_return", "{:.1%}"),
@@ -311,6 +374,8 @@ def side_by_side(runs):
     width = max(len(one["run"]) for one in runs) + 2
     out = [" " * 26 + "".join(one["run"].rjust(width) for one in runs)]
     for label, key, shape in lines:
+        if key not in runs[0]["summary"]:
+            continue  # the periods exist only with --freeze
         cells = [one["summary"][key] for one in runs]
         out.append(label.ljust(26) + "".join(("NA" if cell is None else shape.format(cell)).rjust(width) for cell in cells))
     return "\n".join(out)
@@ -330,7 +395,7 @@ def main():
     )
     parser.add_argument(
         "--level", default=None,
-        help=f"the level of the switch, or several to compare: {', '.join(LEVELS)} (default: those of the windows)",
+        help=f"the level of the switch, or several to compare: {rolling.LEVELS_HELP} (default: those of the windows)",
     )
     parser.add_argument("--entry", type=float, default=2.0, help="open a trade when z is beyond this (default 2)")
     parser.add_argument("--exit", type=float, default=0.0, help="close it when z is back at this (default 0)")
@@ -342,6 +407,10 @@ def main():
     parser.add_argument(
         "--legs", choices=["both", "y"], default="both",
         help="trade y against x (both, the default) or y alone",
+    )
+    parser.add_argument(
+        "--freeze", action="store_true",
+        help="keep each window's line until the next window ends, and close open trades there",
     )
     parser.add_argument("--out", default=str(run.RESULTS), help="the folder the files go to (default results/)")
     parser.add_argument("--name", default=None, help="the output file name, instead of one built from the windows")
@@ -359,7 +428,11 @@ def main():
         # Keep the dates the windows cover: nothing is decided before the first one or after the last.
         covered = (panel["date"] >= rows["start"].min()) & (panel["date"] <= rows["end"].max())
         prices = panel.loc[covered, ["date"] + traded].set_axis(["date", "y", "x"], axis=1).reset_index(drop=True)
-        runs = run_all(prices, rows, levels, args.entry, args.exit, args.cost, args.delay, args.legs)
+        tested = panel.loc[covered, ["date"] + names].set_axis(["date", "y", "x"], axis=1).reset_index(drop=True)
+        runs = run_all(
+            prices, rows, levels, args.entry, args.exit, args.cost, args.delay, args.legs,
+            tested if args.freeze else None,
+        )
     except (data.DataProblem, rolling.RollingProblem, BacktestProblem) as problem:
         parser.exit(1, f"error: {problem}\n")
     settings = {
@@ -375,8 +448,9 @@ def main():
         "cost": args.cost,
         "delay": args.delay,
         "legs": args.legs,
+        "freeze": args.freeze,
     }
-    name = args.name or Path(args.windows).stem + "__backtest"
+    name = args.name or Path(args.windows).stem + ("__frozen" if args.freeze else "") + "__backtest"
     for path in save(runs, rows, settings, run.safe_name(name), args.out):
         print(f"Saved {path}")
     print(side_by_side(runs))

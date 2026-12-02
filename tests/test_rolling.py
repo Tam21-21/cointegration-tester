@@ -38,8 +38,9 @@ def pair(kept, n=900, seed=3):
     return panel
 
 
-def test_the_last_window_ends_on_the_last_row_and_the_others_step_back_from_it():
-    assert rolling.window_ends(n_rows=1000, window=300, step=250) == [500, 750, 1000]
+def test_windows_start_as_early_as_the_data_allows_and_the_last_one_ends_on_the_last_row():
+    assert rolling.window_ends(n_rows=1050, window=300, step=250) == [300, 550, 800, 1050]
+    assert rolling.window_ends(n_rows=1000, window=300, step=250) == [300, 550, 800, 1000]
     assert rolling.window_ends(n_rows=300, window=300, step=1) == [300]
     assert len(rolling.window_ends(n_rows=1000, window=300, step=1)) == 701
 

@@ -114,8 +114,16 @@ The rule: trade only while the pair passes the Engle-Granger test on the window 
 | `--legs y` | trade y alone, not y against x | `both` |
 | `--trade-columns A_ADJ,B_ADJ` | the columns the money is counted on, when they differ from the tested ones | the tested ones |
 | `--level 5%` | the level of the switch | those of the windows |
+| `--freeze` | fit, freeze, trade, fit again (see below) | off |
 
 A decision read on one date is traded one row later and earns from the row after that, so it never earns a return it could have seen. For futures, test the real prices and count the money on prices adjusted for the change of contract (`--trade-columns`).
+
+Read every row, the test and the trade get in each other's way: a stretched gap is what the rule wants to trade and also what makes the test fail. `--freeze` reads the windows the way pairs trading is usually tested. Each window's line, its spread and its test result are kept until the next window ends, z is measured against that frozen line on every date in between, and a trade still open when the next window ends is closed there:
+
+```bash
+python src/rolling.py my_prices.csv --columns AAA,BBB --window 1250 --step 250
+python src/backtest.py my_prices.csv results/AAA__BBB__rolling_1250.json --cost 0.001 --freeze
+```
 
 ## Checked on made-up data
 

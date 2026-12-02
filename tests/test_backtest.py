@@ -147,6 +147,65 @@ def test_windows_every_few_rows_hold_their_decision_until_the_next_window():
     assert daily["side"].tolist() == [0, 0, 0, 1, 1, 1, 0, 0]
 
 
+def test_the_last_row_of_a_period_closes_what_is_open_and_opens_nothing():
+    held = backtest.decide([2.5, 1.5, 2.5, 2.5], [True] * 4, [1.0] * 4, entry=2.0, exit_at=0.0,
+                           last=[False, True, False, True])
+
+    assert held["side"].tolist() == [-1, 0, -1, 0]
+    assert held["closed"].tolist() == ["", backtest.PERIOD_END, "", backtest.PERIOD_END]
+
+
+# Two windows on six dates of flat prices: the first line says y = x, the second says y = 2x.
+def two_lines():
+    tested = pd.DataFrame({"date": pd.bdate_range("2021-01-04", periods=6), "y": np.e ** 2, "x": np.e})
+    rows = pd.DataFrame({
+        "end": tested["date"].iloc[[1, 3]].to_numpy(), "tested": True,
+        "constant": [0.0, np.log(2.0)], "slope": [1.0, 1.0], "gap_spread": [0.5, 0.25],
+    })
+    return tested, rows
+
+
+def test_a_frozen_line_is_read_from_the_date_after_its_window_to_the_date_the_next_one_ends():
+    tested, rows = two_lines()
+
+    read = backtest.frozen(tested, rows)
+
+    # Nothing before the first window has ended. The first line covers rows 2 and 3, the second rows 4 and 5.
+    assert read["date"].tolist() == tested["date"].iloc[2:].tolist()
+    assert read["window"].tolist() == [0, 0, 1, 1]
+    assert read["last"].tolist() == [False, True, False, True]
+    # ln y - ln x = 1 against the first line, in spreads of 0.5; 1 - ln 2 against the second, in spreads of 0.25.
+    assert read["z"].tolist() == pytest.approx([2.0, 2.0, (1 - np.log(2.0)) / 0.25, (1 - np.log(2.0)) / 0.25])
+
+
+def test_frozen_lines_need_windows_several_rows_apart():
+    tested, rows = two_lines()
+    every_row = pd.DataFrame({"end": tested["date"].iloc[1:].to_numpy(), "tested": True,
+                              "constant": 0.0, "slope": 1.0, "gap_spread": 0.5})
+
+    for unusable in (rows.iloc[:1], every_row):
+        with pytest.raises(backtest.BacktestProblem):
+            backtest.frozen(tested, unusable)
+
+
+def test_with_frozen_lines_a_period_whose_test_failed_is_not_traded():
+    tested, rows = two_lines()
+    rows["engle_granger_5%"] = [False, True]
+    prices = tested.copy()
+
+    runs = {one["run"]: one for one in backtest.run_all(prices, rows, ["5%"], entry=1.0, exit_at=0.0, cost=0.0,
+                                                         delay=0, tested=tested)}
+
+    # z is above the entry everywhere. The first period is refused by the test, the second is traded.
+    assert runs["switch at 5%"]["summary"]["periods"] == 2
+    assert runs["switch at 5%"]["summary"]["periods_allowed"] == 1
+    assert [trade["decided"] for trade in runs["switch at 5%"]["trades"]] == [tested["date"].iloc[4]]
+    assert runs["no switch"]["summary"]["periods_allowed"] == 2
+    # One trade per period: opened on its first date, closed on its last one.
+    assert [trade["why_closed"] for trade in runs["no switch"]["trades"]] == [backtest.PERIOD_END] * 2
+    assert [trade["decided"] for trade in runs["no switch"]["trades"]] == tested["date"].iloc[[2, 4]].tolist()
+
+
 # A pair of prices whose gap keeps a share `kept` of itself each day, as in the rolling tests.
 def pair(kept, n=1500, seed=5):
     generator = np.random.default_rng(seed)
@@ -177,6 +236,21 @@ def test_a_gap_built_to_come_back_makes_money_and_one_that_wanders_is_kept_out_b
     assert back["switch at 5%"]["total_return"] > 0.05
     # With no relation the switch is almost never on, so it trades far less than the rule left alone.
     assert wanders["switch at 5%"]["share_of_rows_in_a_trade"] < 0.5 * wanders["no switch"]["share_of_rows_in_a_trade"]
+
+
+def test_frozen_lines_make_money_on_a_gap_built_to_come_back():
+    panel = pair(kept=0.9)
+    rows = rolling.scan(panel, ["Y", "X"], window=300, step=100)
+    prices = panel.set_axis(["date", "y", "x"], axis=1)
+
+    runs = {one["run"]: one["summary"]
+            for one in backtest.run_all(prices, rows, ["5%"], entry=2.0, exit_at=0.0, cost=0.0005, delay=1,
+                                        tested=prices)}
+
+    assert runs["no switch"]["periods"] == 12
+    assert 6 <= runs["switch at 5%"]["periods_allowed"] <= runs["no switch"]["periods_allowed"] <= 12
+    assert runs["switch at 5%"]["trades"] >= 5
+    assert runs["switch at 5%"]["total_return"] > 0.05
 
 
 def test_the_summary_counts_the_trades_and_the_worst_drop():
@@ -225,6 +299,36 @@ def test_a_run_writes_the_dates_the_json_and_the_chart_with_one_column_per_level
     daily = pd.read_csv(out / f"{stem}.csv")
     assert daily["money (switch at 5%)"].iloc[-1] == pytest.approx(1 + details["runs"][0]["summary"]["total_return"])
     assert "trades" in done.stdout and "no switch" in done.stdout
+
+
+def test_a_frozen_run_says_so_in_its_files_and_counts_the_periods(tmp_path):
+    prices = tmp_path / "prices.csv"
+    pair(kept=0.9, n=700).to_csv(prices, index=False)
+    out = tmp_path / "out"
+    scanned = run_cli(ROLLING, [prices, "--window", 300, "--step", 100, "--out", out], tmp_path)
+    assert scanned.returncode == 0, scanned.stderr
+
+    done = run_cli(BACKTEST, [prices, out / "Y__X__rolling_300.json", "--cost", 0.001, "--freeze", "--out", out],
+                   tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    details = json.loads((out / "Y__X__rolling_300__frozen__backtest.json").read_text(encoding="utf-8"))
+    assert details["settings"]["freeze"] is True
+    assert details["runs"][0]["summary"]["periods"] == 4
+    assert "periods allowed" in done.stdout
+
+
+def test_a_frozen_run_on_windows_one_row_apart_stops_with_a_clear_message(tmp_path):
+    prices = tmp_path / "prices.csv"
+    pair(kept=0.9, n=320).to_csv(prices, index=False)
+    out = tmp_path / "out"
+    assert run_cli(ROLLING, [prices, "--window", 300, "--out", out], tmp_path).returncode == 0
+
+    done = run_cli(BACKTEST, [prices, out / "Y__X__rolling_300.json", "--cost", 0.001, "--freeze", "--out", out],
+                   tmp_path)
+
+    assert done.returncode == 1
+    assert "several rows apart" in done.stderr
 
 
 def test_a_run_with_no_cost_given_stops_before_doing_anything(tmp_path):
