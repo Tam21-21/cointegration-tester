@@ -73,6 +73,50 @@ What the tool does with your file:
 - It keeps only the dates where every series has a price, and says in the report how many it dropped. It never fills in a missing price.
 - It refuses, with a message saying what is wrong and where: a missing column, text in a price column, a price at or below zero, a repeated date, a price that never moves, or two series that are copies of each other.
 
+## Find when the series were cointegrated
+
+Relations between real prices come and go. `rolling.py` runs the same study on a moving window and marks the dates where it passes:
+
+```bash
+python src/rolling.py my_prices.csv --columns AAA,BBB --window 500
+```
+
+A window is the last 500 rows ending on one date. A yes on a date means: the 500 rows ending that day passed the test. It speaks about the whole window, not about its last day, and it uses nothing that came after it.
+
+It takes the options above, plus:
+
+| Option | What it does | Default |
+|---|---|---|
+| `--window 500` | rows in each window (required, at least `--min-rows`) | |
+| `--step 5` | rows between two windows | 1 |
+| `--level 5%,10%` | the level a yes is read at: `1%`, `5%`, `10%`, or several to compare | `5%` |
+| `--jobs 4` | processor cores to use | 1 |
+
+It writes a CSV with one row per window (both tests at the three levels, the slope, and z: where the gap stands on the window's last date, counted in spreads of that window's gap), a JSON file with the periods found, and a chart with those periods marked under the prices.
+
+## Try a z-score rule
+
+`backtest.py` replays a simple rule on a pair, using the windows `rolling.py` saved:
+
+```bash
+python src/rolling.py my_prices.csv --columns AAA,BBB --window 500 --level 5%,10%
+python src/backtest.py my_prices.csv results/AAA__BBB__rolling_500.json --cost 0.001
+```
+
+The rule: trade only while the pair passes the Engle-Granger test on the window ending that date. Sell the gap when z is above 2, buy it when z is below -2, close when z is back at 0 or as soon as the test stops passing. It runs once per level and once with no switch at all, side by side.
+
+| Option | What it does | Default |
+|---|---|---|
+| `--cost 0.001` | the cost of buying or selling, as a share of the money traded (required) | |
+| `--entry 2` | open a trade when z is beyond this | 2 |
+| `--exit 0` | close it when z is back at this | 0 |
+| `--delay 1` | rows between a decision and its trade | 1 |
+| `--legs y` | trade y alone, not y against x | `both` |
+| `--trade-columns A_ADJ,B_ADJ` | the columns the money is counted on, when they differ from the tested ones | the tested ones |
+| `--level 5%` | the level of the switch | those of the windows |
+
+A decision read on one date is traded one row later and earns from the row after that, so it never earns a return it could have seen. For futures, test the real prices and count the money on prices adjusted for the change of contract (`--trade-columns`).
+
 ## Checked on made-up data
 
 The tests and the example run on series built from a formula, so the right answer is known. `examples/monte_carlo.py` runs the whole study 200 times per case, on 1,000 days each:
@@ -91,12 +135,17 @@ All 8 % of misses in the second case come from the first step (see Limits).
 - **Johansen always uses case 2**: a constant inside the long-run relation, no trend. If a series has a clear drift, the report says so.
 - **Cointegration in the past does not promise it in the future.** Relations between real prices break. Test on one period, check on the next.
 - **The critical value tables stop at 12 series.**
+- **A moving window raises false alarms in blocks.** At 5 %, unrelated series pass about one window in twenty, and neighbouring windows share almost all their rows, so the false yeses sit next to each other and look like a real period.
+- **A moving window misses short periods and slow gaps.** A period much shorter than the window is mostly missed, and the slower the gap closes, the longer the window must be before the test sees the relation at all.
+- **A backtest is not a promise.** It says what a rule would have done on past prices. A handful of trades proves nothing: read the number of trades before the return.
 
 ## How the code is organised
 
 ```
 src/
   run.py            the command line: reads the file, runs the study, saves the files
+  rolling.py        the study on a moving window: when the series were cointegrated
+  backtest.py       a z-score rule on a pair, on the windows of rolling.py
   data.py           reads the CSV and checks it
   unit_root.py      ADF tests (stationarity)
   cointegration.py  lag choice, Engle-Granger, Johansen

@@ -235,11 +235,8 @@ def save(result, name, folder=RESULTS):
     return [report_path, json_path, chart_path]
 
 
-# Read the command line, load the data, run the study and save it.
-def main():
-    parser = argparse.ArgumentParser(
-        description="Cointegration study on 2 to 12 price series from a CSV file (y first)."
-    )
+# The arguments every script shares: the file, the series, the period, the lags and where to save.
+def shared_arguments(parser):
     parser.add_argument("csv", help="a CSV file with a date column and one column per price series")
     parser.add_argument(
         "--columns", default=None,
@@ -253,16 +250,34 @@ def main():
     )
     parser.add_argument(
         "--min-rows", type=int, default=data.MIN_ROWS,
-        help=f"fewest shared rows accepted (default {data.MIN_ROWS}); lowering it is written in the report",
+        help=f"fewest shared rows accepted (default {data.MIN_ROWS}); lowering it is written in the output",
     )
-    parser.add_argument("--out", default=str(RESULTS), help="the folder the report goes to (default results/)")
+    parser.add_argument("--out", default=str(RESULTS), help="the folder the files go to (default results/)")
     parser.add_argument(
         "--name", default=None,
         help="the output file name, instead of one built from the series and dates",
     )
+
+
+# The series named on the command line, y first, or None when every column is to be used.
+def asked_names(args):
+    return [name.strip() for name in args.columns.split(",")] if args.columns else None
+
+
+# Keep only letters, digits, dots, dashes and underscores, so the name is a safe file name.
+def safe_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+# Read the command line, load the data, run the study and save it.
+def main():
+    parser = argparse.ArgumentParser(
+        description="Cointegration study on 2 to 12 price series from a CSV file (y first)."
+    )
+    shared_arguments(parser)
     args = parser.parse_args()
 
-    names = [name.strip() for name in args.columns.split(",")] if args.columns else None
+    names = asked_names(args)
     try:
         if names:
             check_count(names)
@@ -283,9 +298,7 @@ def main():
         name += f"__{args.start or 'start'}_{args.end or 'end'}"
     if args.name:
         name = args.name
-    # Keep only letters, digits, dots, dashes and underscores, so the name is a safe file name.
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-    for path in save(result, name, args.out):
+    for path in save(result, safe_name(name), args.out):
         print(f"Saved {path}")
 
 

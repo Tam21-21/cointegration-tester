@@ -194,10 +194,11 @@ def johansen(levels, k):
 
 
 # Count the hypotheses rejected in a row from rank 0: the first one kept is the rank.
-def sequential_rank(tests, key):
+# The level is the decision level, 5% unless another one of the table's three is asked for.
+def sequential_rank(tests, key, level="5%"):
     rank = 0
     for test in tests:
-        if not test[key]["rejected"]:
+        if level not in test[key]["rejected_at"]:
             break
         rank += 1
     return rank
